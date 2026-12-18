@@ -20,11 +20,13 @@ services:
       - key: OCR_MAX_SIDE_LEN
         value: "1600"
       - key: OCR_DET_LIMIT_SIDE_LEN
-        value: "1280"
+        value: "960"
+      - key: OCR_USE_CLS
+        value: "false"
       - key: OCR_REC_BATCH_NUM
-        value: "2"
+        value: "4"
       - key: OCR_CLS_BATCH_NUM
-        value: "2"
+        value: "4"
       - key: OCR_MAX_IMAGE_MB
         value: "12"
       - key: OCR_PRELOAD_ON_STARTUP

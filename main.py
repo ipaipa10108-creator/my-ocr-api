@@ -18,6 +18,7 @@ import io
 import logging
 import re
 import threading
+import time
 import weakref
 from contextlib import asynccontextmanager
 from typing import Any, List, Optional, Tuple
@@ -31,22 +32,31 @@ logger = logging.getLogger("my-ocr-api")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
-# --- Environment-configurable parameters tuned for Render Free (512 MB RAM) ---
+
+def _parse_allowed_origins(raw: str) -> List[str]:
+    stripped = (raw or "").strip()
+    if not stripped or stripped == "*":
+        return ["*"]
+    cleaned = [origin.strip().rstrip("/") for origin in stripped.split(",")]
+    cleaned = [origin for origin in cleaned if origin]
+    if not cleaned or "*" in cleaned:
+        return ["*"]
+    return cleaned
+
+
+# --- Environment-configurable parameters tuned for Render Free (512 MB RAM / 0.1 vCPU) ---
 RAW_ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").strip()
-ALLOWED_ORIGINS = (
-    ["*"]
-    if not RAW_ALLOWED_ORIGINS or RAW_ALLOWED_ORIGINS == "*"
-    else [origin.strip() for origin in RAW_ALLOWED_ORIGINS.split(",") if origin.strip()]
-)
+ALLOWED_ORIGINS = _parse_allowed_origins(RAW_ALLOWED_ORIGINS)
 OCR_API_KEY = os.getenv("OCR_API_KEY", "").strip()
 MAX_IMAGE_MB = max(1.0, float(os.getenv("OCR_MAX_IMAGE_MB", "12")))
 MAX_IMAGE_BYTES = int(MAX_IMAGE_MB * 1024 * 1024)
 MAX_SIDE_LEN = max(640, int(os.getenv("OCR_MAX_SIDE_LEN", "1600")))
-DET_LIMIT_SIDE_LEN = max(640, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "1280")))
-REC_BATCH_NUM = max(1, int(os.getenv("OCR_REC_BATCH_NUM", "2")))
-CLS_BATCH_NUM = max(1, int(os.getenv("OCR_CLS_BATCH_NUM", "2")))
+DET_LIMIT_SIDE_LEN = max(640, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "960")))
+USE_CLS = os.getenv("OCR_USE_CLS", "false").strip().lower() in ("1", "true", "yes", "on")
+REC_BATCH_NUM = max(1, int(os.getenv("OCR_REC_BATCH_NUM", "4")))
+CLS_BATCH_NUM = max(1, int(os.getenv("OCR_CLS_BATCH_NUM", "4")))
 TEXT_SCORE = float(os.getenv("OCR_TEXT_SCORE", "0.45"))
 INTRA_THREADS = max(1, int(os.getenv("OCR_INTRA_THREADS", "1")))
 INTER_THREADS = max(1, int(os.getenv("OCR_INTER_THREADS", "1")))
@@ -81,6 +91,7 @@ def _create_ocr_engine() -> Any:
         inter_op_num_threads=INTER_THREADS,
         max_side_len=MAX_SIDE_LEN,
         text_score=TEXT_SCORE,
+        use_cls=USE_CLS,
         det_limit_type="max",
         det_limit_side_len=DET_LIMIT_SIDE_LEN,
         cls_batch_num=CLS_BATCH_NUM,
@@ -99,9 +110,10 @@ def get_engine() -> Any:
             return _engine
         try:
             logger.info(
-                "Initializing RapidOCR (max_side=%d, det_limit=%d, rec_batch=%d, threads=%d/%d)",
+                "Initializing RapidOCR (max_side=%d, det_limit=%d, use_cls=%s, rec_batch=%d, threads=%d/%d)",
                 MAX_SIDE_LEN,
                 DET_LIMIT_SIDE_LEN,
+                USE_CLS,
                 REC_BATCH_NUM,
                 INTRA_THREADS,
                 INTER_THREADS,
@@ -318,10 +330,21 @@ def format_ocr_results(
 
 
 def _run_ocr_inference(prepared_img: Image.Image, scale_x: float, scale_y: float) -> List[dict]:
+    t0 = time.perf_counter()
+    img_size = prepared_img.size
     try:
         engine = get_engine()
         raw_results, _ = engine(prepared_img)
-        return format_ocr_results(raw_results, scale_x, scale_y)
+        results = format_ocr_results(raw_results, scale_x, scale_y)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info(
+            "OCR inference completed in %.1f ms (size=%dx%d, lines=%d)",
+            elapsed_ms,
+            img_size[0],
+            img_size[1],
+            len(results),
+        )
+        return results
     finally:
         try:
             prepared_img.close()
@@ -365,6 +388,7 @@ async def health_check():
             "max_image_mb": MAX_IMAGE_MB,
             "max_side_len": MAX_SIDE_LEN,
             "det_limit_side_len": DET_LIMIT_SIDE_LEN,
+            "use_cls": USE_CLS,
             "rec_batch_num": REC_BATCH_NUM,
             "intra_threads": INTRA_THREADS,
             "auth_required": bool(OCR_API_KEY),

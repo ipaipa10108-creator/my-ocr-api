@@ -9,7 +9,7 @@
 1. **防爆記憶體與非阻塞併發控管（Render 512 MB 安全運行）**：
    - 使用 `asyncio.Semaphore(1)` 序列化推論請求，避免多張圖片同時進來造成記憶體瞬間翻倍 OOM（502 / `Failed to fetch`）。
    - 使用 `asyncio.to_thread` 執行影像解碼與 ONNX Runtime CPU 推論，運算期間不阻塞 `GET /` 與 `GET /health` 健康檢查。
-   - 限制 ONNX Runtime 與 BLAS 執行緒數為 `1`，並限制偵測模型最大邊長（`OCR_DET_LIMIT_SIDE_LEN=1280`）與辨識批次大小（`OCR_REC_BATCH_NUM=2`），推論結束後立即釋放映像並觸發 GC。
+   - 限制 ONNX Runtime 與 BLAS 執行緒數為 `1`，將偵測邊長上限最佳化為 `OCR_DET_LIMIT_SIDE_LEN=960`（減半 DBNet 計算量）、預設關閉逐行 180° 方向分類（`OCR_USE_CLS=false`，大幅減少 ONNX 推論次數並由 EXIF 轉正保底），搭配 `OCR_REC_BATCH_NUM=4` 兼顧 512 MB RAM 安全上限與 0.1 vCPU 回應速度，推論結束後立即釋放映像並觸發 GC。
    - 自動將超寬／超高圖片等比例縮放至 `OCR_MAX_SIDE_LEN`（預設 `1600px`）以內，並將回傳的 4 點座標框精準還原至原圖尺度，同時保證座標皆為原生 Python `float`。
 
 2. **影像前處理與辨識準度修正**：
@@ -59,13 +59,14 @@
 
 | 環境變數 | 預設值 | 說明 |
 | :--- | :--- | :--- |
-| `ALLOWED_ORIGINS` | `*` | CORS 允許來源，可用逗號分隔（例：`https://pr-remover.pages.dev,http://localhost:5173`） |
+| `ALLOWED_ORIGINS` | `*` | CORS 允許來源，可用逗號分隔並自動去除尾端 `/`（例：`https://pr-remover.pages.dev,http://localhost:5173`） |
 | `OCR_API_KEY` | *(空，不驗證)* | 若設定，呼叫 `/api/ocr` 須帶入 `X-API-Key` 或 `Authorization: Bearer <key>` |
 | `OCR_MAX_IMAGE_MB` | `12` | 單張圖片最大大小上限（MB），超過回傳 HTTP `413` |
 | `OCR_MAX_SIDE_LEN` | `1600` | 送入辨識前的影像最大邊長（超出自動等比縮圖並還原座標） |
-| `OCR_DET_LIMIT_SIDE_LEN` | `1280` | 文字偵測（DBNet）內部輸入邊長上限 |
-| `OCR_REC_BATCH_NUM` | `2` | 文字識別推論批次大小（降 batch 可顯著減少峰值 RAM） |
-| `OCR_CLS_BATCH_NUM` | `2` | 方向分類推論批次大小 |
+| `OCR_DET_LIMIT_SIDE_LEN` | `960` | 文字偵測（DBNet）內部邊長上限（降為 960 可顯著降低 0.1 vCPU 延遲，辨識仍保留原圖裁切） |
+| `OCR_USE_CLS` | `false` | 是否啟用逐行 180° 方向分類（預設關閉以大幅加速；若需辨識倒置掃描檔可設 `true`） |
+| `OCR_REC_BATCH_NUM` | `4` | 文字識別推論批次大小（兼顧 512 MB RAM 上限與辨識吞吐） |
+| `OCR_CLS_BATCH_NUM` | `4` | 方向分類推論批次大小（僅 `OCR_USE_CLS=true` 時生效） |
 | `OCR_TEXT_SCORE` | `0.45` | 文字信心度過濾門檻 |
 | `OCR_INTRA_THREADS` / `OCR_INTER_THREADS` | `1` / `1` | ONNX Runtime 執行緒數上限 |
 | `OCR_QUEUE_TIMEOUT_SEC` | `60.0` | 單併發佇列等待逾時秒數（逾時回傳 HTTP `503`） |
