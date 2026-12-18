@@ -117,18 +117,18 @@ class TestMyOcrApi(unittest.TestCase):
         status_r, hdrs_r, body_r = asyncio.run(call_asgi(main.app, "GET", "/"))
         self.assertEqual(status_r, 200)
         self.assertEqual(body_r["status"], "running")
-        self.assertEqual(body_r["version"], "2.1.0")
+        self.assertEqual(body_r["version"], "2.1.1")
         self.assertEqual(body_r["engine_ready"], True)
         self.assertEqual(hdrs_r.get("access-control-allow-origin"), "*")
 
         status_h, _, body_h = asyncio.run(call_asgi(main.app, "GET", "/health"))
         self.assertEqual(status_h, 200)
         self.assertEqual(body_h["status"], "ok")
-        self.assertEqual(body_h["version"], "2.1.0")
+        self.assertEqual(body_h["version"], "2.1.1")
         self.assertEqual(body_h["config"]["max_side_len"], main.MAX_SIDE_LEN)
         self.assertEqual(body_h["config"]["det_limit_side_len"], 960)
         self.assertIs(body_h["config"]["use_cls"], False)
-        self.assertEqual(body_h["config"]["rec_batch_num"], 4)
+        self.assertEqual(body_h["config"]["rec_batch_num"], 1)
         self.assertEqual(body_h["config"]["intra_threads"], main.INTRA_THREADS)
 
     def test_parse_allowed_origins_sanitization(self):
@@ -151,6 +151,7 @@ class TestMyOcrApi(unittest.TestCase):
         class FakeRapidOCR:
             def __init__(self, **kwargs):
                 captured_kwargs.update(kwargs)
+                self.text_cls = object()
 
         fake_mod = types.ModuleType("rapidocr_onnxruntime")
         fake_mod.RapidOCR = FakeRapidOCR
@@ -161,9 +162,10 @@ class TestMyOcrApi(unittest.TestCase):
             self.assertIsInstance(engine, FakeRapidOCR)
             self.assertEqual(captured_kwargs["det_limit_side_len"], 960)
             self.assertIs(captured_kwargs["use_cls"], False)
-            self.assertEqual(captured_kwargs["rec_batch_num"], 4)
-            self.assertEqual(captured_kwargs["cls_batch_num"], 4)
+            self.assertEqual(captured_kwargs["rec_batch_num"], 1)
+            self.assertEqual(captured_kwargs["cls_batch_num"], 1)
             self.assertEqual(captured_kwargs["intra_op_num_threads"], 1)
+            self.assertIsNone(engine.text_cls)
         finally:
             if orig_mod is None:
                 sys.modules.pop("rapidocr_onnxruntime", None)

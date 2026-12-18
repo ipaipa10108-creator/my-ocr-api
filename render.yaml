@@ -24,9 +24,11 @@ services:
       - key: OCR_USE_CLS
         value: "false"
       - key: OCR_REC_BATCH_NUM
-        value: "4"
+        value: "1"
       - key: OCR_CLS_BATCH_NUM
-        value: "4"
+        value: "1"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
       - key: OCR_MAX_IMAGE_MB
         value: "12"
       - key: OCR_PRELOAD_ON_STARTUP

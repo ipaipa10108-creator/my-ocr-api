@@ -12,6 +12,7 @@ os.environ.setdefault("ORT_INTER_OP_NUM_THREADS", "1")
 import asyncio
 import base64
 import binascii
+import ctypes
 import gc
 import hmac
 import io
@@ -32,7 +33,7 @@ logger = logging.getLogger("my-ocr-api")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 
 
 def _parse_allowed_origins(raw: str) -> List[str]:
@@ -46,6 +47,26 @@ def _parse_allowed_origins(raw: str) -> List[str]:
     return cleaned
 
 
+_libc: Any = None
+_libc_checked = False
+
+
+def _trim_process_memory() -> None:
+    """Ask glibc to return freed heap arenas to the OS on Linux 512 MB containers."""
+    global _libc, _libc_checked
+    if not _libc_checked:
+        _libc_checked = True
+        try:
+            _libc = ctypes.CDLL("libc.so.6")
+        except Exception:
+            _libc = None
+    if _libc is not None:
+        try:
+            _libc.malloc_trim(0)
+        except Exception:
+            pass
+
+
 # --- Environment-configurable parameters tuned for Render Free (512 MB RAM / 0.1 vCPU) ---
 RAW_ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").strip()
 ALLOWED_ORIGINS = _parse_allowed_origins(RAW_ALLOWED_ORIGINS)
@@ -55,8 +76,8 @@ MAX_IMAGE_BYTES = int(MAX_IMAGE_MB * 1024 * 1024)
 MAX_SIDE_LEN = max(640, int(os.getenv("OCR_MAX_SIDE_LEN", "1600")))
 DET_LIMIT_SIDE_LEN = max(640, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "960")))
 USE_CLS = os.getenv("OCR_USE_CLS", "false").strip().lower() in ("1", "true", "yes", "on")
-REC_BATCH_NUM = max(1, int(os.getenv("OCR_REC_BATCH_NUM", "4")))
-CLS_BATCH_NUM = max(1, int(os.getenv("OCR_CLS_BATCH_NUM", "4")))
+REC_BATCH_NUM = max(1, int(os.getenv("OCR_REC_BATCH_NUM", "1")))
+CLS_BATCH_NUM = max(1, int(os.getenv("OCR_CLS_BATCH_NUM", "1")))
 TEXT_SCORE = float(os.getenv("OCR_TEXT_SCORE", "0.45"))
 INTRA_THREADS = max(1, int(os.getenv("OCR_INTRA_THREADS", "1")))
 INTER_THREADS = max(1, int(os.getenv("OCR_INTER_THREADS", "1")))
@@ -86,7 +107,7 @@ def _create_ocr_engine() -> Any:
     """Instantiate RapidOCR with memory-bounded ONNX Runtime and batch settings."""
     from rapidocr_onnxruntime import RapidOCR
 
-    return RapidOCR(
+    engine = RapidOCR(
         intra_op_num_threads=INTRA_THREADS,
         inter_op_num_threads=INTER_THREADS,
         max_side_len=MAX_SIDE_LEN,
@@ -97,6 +118,11 @@ def _create_ocr_engine() -> Any:
         cls_batch_num=CLS_BATCH_NUM,
         rec_batch_num=REC_BATCH_NUM,
     )
+    if not USE_CLS and hasattr(engine, "text_cls"):
+        engine.text_cls = None
+        gc.collect()
+        _trim_process_memory()
+    return engine
 
 
 def get_engine() -> Any:
@@ -351,6 +377,7 @@ def _run_ocr_inference(prepared_img: Image.Image, scale_x: float, scale_y: float
         except Exception:
             pass
         gc.collect()
+        _trim_process_memory()
 
 
 def _is_authorized(req: Request) -> bool:
