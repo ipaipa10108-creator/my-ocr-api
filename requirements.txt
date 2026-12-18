@@ -1,6 +1,6 @@
-fastapi
-uvicorn
-rapidocr_onnxruntime
-python-multipart
-Pillow
-numpy
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+rapidocr-onnxruntime==1.4.4
+python-multipart>=0.0.9
+Pillow>=10.0.0
+numpy>=1.26.0,<3.0.0
