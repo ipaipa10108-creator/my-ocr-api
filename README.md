@@ -75,12 +75,13 @@
 
 ## 🚀 Render 部署設定建議
 
-1. 若使用原生 Python Runtime，建議在 Render Dashboard 確認以下欄位（已同步於 [render.yaml](render.yaml)）：
+1. **Python 版本（已透過 `.python-version` 鎖定 `3.11.11`）**：`rapidocr-onnxruntime==1.4.4` 僅支援 Python `>=3.6,<3.13`，因此透過根目錄 `.python-version` 讓 Render 自動改用 `3.11.11`（避開 Render 預設的 `3.14.x`）。若您過去曾在 Dashboard 手動設定過 `PYTHON_VERSION` 環境變數，請移除或同步設為 `3.11.11`。
+2. 若使用原生 Python Runtime，建議在 Render Dashboard 確認以下欄位（已同步於 [render.yaml](render.yaml)）：
    - **Build Command**：`pip install --upgrade pip && pip install -r requirements.txt`
    - **Start Command**：`uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1` *(務必保留 `--workers 1`，多 worker 會重複載入模型直接超出 512 MB)*
    - **Health Check Path**：`/health`
-2. 強烈建議為環境變數加上 `ALLOWED_ORIGINS=https://pr-remover.pages.dev`（或你的前端網域）以防止外部盜連耗盡免費額度。
-3. 本專案亦提供已抽換 `opencv-python-headless` 之精簡 [Dockerfile](Dockerfile)，可隨時無痛遷移至 **Google Cloud Run**（1 vCPU / 2 GiB RAM 免費額度）或任何 Docker 平台。
+3. 強烈建議為環境變數加上 `ALLOWED_ORIGINS=https://pr-remover.pages.dev`（或你的前端網域）以防止外部盜連耗盡免費額度。
+4. 本專案亦提供已抽換 `opencv-python-headless` 之精簡 [Dockerfile](Dockerfile)，可隨時無痛遷移至 **Google Cloud Run**（1 vCPU / 2 GiB RAM 免費額度）或任何 Docker 平台。
 
 ---
 
