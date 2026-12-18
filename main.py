@@ -33,7 +33,7 @@ logger = logging.getLogger("my-ocr-api")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 
 
 def _parse_allowed_origins(raw: str) -> List[str]:
@@ -67,6 +67,47 @@ def _trim_process_memory() -> None:
             pass
 
 
+def _get_memory_mb() -> dict:
+    """Read current and peak process RSS from Linux /proc/self/status in MB."""
+    rss_mb: Optional[float] = None
+    peak_rss_mb: Optional[float] = None
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    rss_mb = round(int(line.split()[1]) / 1024.0, 1)
+                elif line.startswith("VmHWM:"):
+                    peak_rss_mb = round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    return {"rss_mb": rss_mb, "peak_rss_mb": peak_rss_mb}
+
+
+def _configure_low_memory_ort_options() -> None:
+    """Disable ONNX mem_pattern growth and cap graph optimization to BASIC before RapidOCR loads."""
+    try:
+        from onnxruntime import ExecutionMode, GraphOptimizationLevel
+        from rapidocr_onnxruntime.utils.infer_engine import OrtInferSession
+    except Exception:
+        return
+
+    orig_init_sess_opts = getattr(OrtInferSession, "_init_sess_opts", None)
+    if orig_init_sess_opts is None or getattr(orig_init_sess_opts, "_pr_low_mem_patched", False):
+        return
+
+    def _low_mem_init_sess_opts(config: dict):
+        sess_opt = orig_init_sess_opts(config)
+        sess_opt.enable_cpu_mem_arena = False
+        sess_opt.enable_mem_pattern = False
+        sess_opt.enable_mem_reuse = True
+        sess_opt.execution_mode = ExecutionMode.ORT_SEQUENTIAL
+        sess_opt.graph_optimization_level = GraphOptimizationLevel.ORT_ENABLE_BASIC
+        return sess_opt
+
+    _low_mem_init_sess_opts._pr_low_mem_patched = True
+    OrtInferSession._init_sess_opts = staticmethod(_low_mem_init_sess_opts)
+
+
 # --- Environment-configurable parameters tuned for Render Free (512 MB RAM / 0.1 vCPU) ---
 RAW_ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").strip()
 ALLOWED_ORIGINS = _parse_allowed_origins(RAW_ALLOWED_ORIGINS)
@@ -74,7 +115,7 @@ OCR_API_KEY = os.getenv("OCR_API_KEY", "").strip()
 MAX_IMAGE_MB = max(1.0, float(os.getenv("OCR_MAX_IMAGE_MB", "12")))
 MAX_IMAGE_BYTES = int(MAX_IMAGE_MB * 1024 * 1024)
 MAX_SIDE_LEN = max(640, int(os.getenv("OCR_MAX_SIDE_LEN", "1600")))
-DET_LIMIT_SIDE_LEN = max(640, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "960")))
+DET_LIMIT_SIDE_LEN = max(320, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "736")))
 USE_CLS = os.getenv("OCR_USE_CLS", "false").strip().lower() in ("1", "true", "yes", "on")
 REC_BATCH_NUM = max(1, int(os.getenv("OCR_REC_BATCH_NUM", "1")))
 CLS_BATCH_NUM = max(1, int(os.getenv("OCR_CLS_BATCH_NUM", "1")))
@@ -105,6 +146,7 @@ class InvalidImageError(ValueError):
 
 def _create_ocr_engine() -> Any:
     """Instantiate RapidOCR with memory-bounded ONNX Runtime and batch settings."""
+    _configure_low_memory_ort_options()
     from rapidocr_onnxruntime import RapidOCR
 
     engine = RapidOCR(
@@ -358,18 +400,14 @@ def format_ocr_results(
 def _run_ocr_inference(prepared_img: Image.Image, scale_x: float, scale_y: float) -> List[dict]:
     t0 = time.perf_counter()
     img_size = prepared_img.size
+    elapsed_ms = 0.0
+    lines_count: Optional[int] = None
     try:
         engine = get_engine()
         raw_results, _ = engine(prepared_img)
         results = format_ocr_results(raw_results, scale_x, scale_y)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        logger.info(
-            "OCR inference completed in %.1f ms (size=%dx%d, lines=%d)",
-            elapsed_ms,
-            img_size[0],
-            img_size[1],
-            len(results),
-        )
+        lines_count = len(results)
         return results
     finally:
         try:
@@ -378,6 +416,16 @@ def _run_ocr_inference(prepared_img: Image.Image, scale_x: float, scale_y: float
             pass
         gc.collect()
         _trim_process_memory()
+        if lines_count is not None:
+            mem = _get_memory_mb()
+            logger.info(
+                "OCR inference completed in %.1f ms (size=%dx%d, lines=%d, rss_mb=%s)",
+                elapsed_ms,
+                img_size[0],
+                img_size[1],
+                lines_count,
+                mem["rss_mb"],
+            )
 
 
 def _is_authorized(req: Request) -> bool:
@@ -411,6 +459,7 @@ async def health_check():
         "version": APP_VERSION,
         "engine_ready": _engine is not None,
         "engine_error": _engine_error,
+        "memory_mb": _get_memory_mb(),
         "config": {
             "max_image_mb": MAX_IMAGE_MB,
             "max_side_len": MAX_SIDE_LEN,

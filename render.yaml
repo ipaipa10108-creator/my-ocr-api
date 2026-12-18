@@ -20,7 +20,7 @@ services:
       - key: OCR_MAX_SIDE_LEN
         value: "1600"
       - key: OCR_DET_LIMIT_SIDE_LEN
-        value: "960"
+        value: "736"
       - key: OCR_USE_CLS
         value: "false"
       - key: OCR_REC_BATCH_NUM

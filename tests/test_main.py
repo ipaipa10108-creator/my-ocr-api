@@ -117,19 +117,22 @@ class TestMyOcrApi(unittest.TestCase):
         status_r, hdrs_r, body_r = asyncio.run(call_asgi(main.app, "GET", "/"))
         self.assertEqual(status_r, 200)
         self.assertEqual(body_r["status"], "running")
-        self.assertEqual(body_r["version"], "2.1.1")
+        self.assertEqual(body_r["version"], "2.1.2")
         self.assertEqual(body_r["engine_ready"], True)
         self.assertEqual(hdrs_r.get("access-control-allow-origin"), "*")
 
         status_h, _, body_h = asyncio.run(call_asgi(main.app, "GET", "/health"))
         self.assertEqual(status_h, 200)
         self.assertEqual(body_h["status"], "ok")
-        self.assertEqual(body_h["version"], "2.1.1")
+        self.assertEqual(body_h["version"], "2.1.2")
         self.assertEqual(body_h["config"]["max_side_len"], main.MAX_SIDE_LEN)
-        self.assertEqual(body_h["config"]["det_limit_side_len"], 960)
+        self.assertEqual(body_h["config"]["det_limit_side_len"], 736)
         self.assertIs(body_h["config"]["use_cls"], False)
         self.assertEqual(body_h["config"]["rec_batch_num"], 1)
         self.assertEqual(body_h["config"]["intra_threads"], main.INTRA_THREADS)
+        self.assertIn("memory_mb", body_h)
+        self.assertIn("rss_mb", body_h["memory_mb"])
+        self.assertIn("peak_rss_mb", body_h["memory_mb"])
 
     def test_parse_allowed_origins_sanitization(self):
         self.assertEqual(main._parse_allowed_origins(""), ["*"])
@@ -142,6 +145,74 @@ class TestMyOcrApi(unittest.TestCase):
             main._parse_allowed_origins("https://pr-remover.pages.dev, *"),
             ["*"],
         )
+
+    def test_get_memory_mb_and_configure_low_memory_ort_options(self):
+        import types
+
+        mem = main._get_memory_mb()
+        self.assertIn("rss_mb", mem)
+        self.assertIn("peak_rss_mb", mem)
+        if os.path.exists("/proc/self/status"):
+            self.assertIsInstance(mem["rss_mb"], float)
+            self.assertGreater(mem["rss_mb"], 0.0)
+
+        class FakeSessionOptions:
+            def __init__(self):
+                self.enable_cpu_mem_arena = True
+                self.enable_mem_pattern = True
+                self.enable_mem_reuse = False
+                self.execution_mode = None
+                self.graph_optimization_level = None
+
+        init_calls = 0
+
+        class FakeOrtInferSession:
+            @staticmethod
+            def _init_sess_opts(_config):
+                nonlocal init_calls
+                init_calls += 1
+                return FakeSessionOptions()
+
+        fake_ort = types.ModuleType("onnxruntime")
+        fake_ort.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="SEQ")
+        fake_ort.GraphOptimizationLevel = types.SimpleNamespace(ORT_ENABLE_BASIC="BASIC")
+
+        fake_rapid_pkg = types.ModuleType("rapidocr_onnxruntime")
+        fake_rapid_utils = types.ModuleType("rapidocr_onnxruntime.utils")
+        fake_infer_mod = types.ModuleType("rapidocr_onnxruntime.utils.infer_engine")
+        fake_infer_mod.OrtInferSession = FakeOrtInferSession
+
+        saved = {
+            name: sys.modules.get(name)
+            for name in (
+                "onnxruntime",
+                "rapidocr_onnxruntime",
+                "rapidocr_onnxruntime.utils",
+                "rapidocr_onnxruntime.utils.infer_engine",
+            )
+        }
+        sys.modules["onnxruntime"] = fake_ort
+        sys.modules["rapidocr_onnxruntime"] = fake_rapid_pkg
+        sys.modules["rapidocr_onnxruntime.utils"] = fake_rapid_utils
+        sys.modules["rapidocr_onnxruntime.utils.infer_engine"] = fake_infer_mod
+        try:
+            main._configure_low_memory_ort_options()
+            # Calling a second time must be idempotent (no double-wrapping)
+            main._configure_low_memory_ort_options()
+
+            opts = FakeOrtInferSession._init_sess_opts({})
+            self.assertEqual(init_calls, 1)
+            self.assertIs(opts.enable_cpu_mem_arena, False)
+            self.assertIs(opts.enable_mem_pattern, False)
+            self.assertIs(opts.enable_mem_reuse, True)
+            self.assertEqual(opts.execution_mode, "SEQ")
+            self.assertEqual(opts.graph_optimization_level, "BASIC")
+        finally:
+            for name, orig in saved.items():
+                if orig is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = orig
 
     def test_create_ocr_engine_passes_memory_and_speed_defaults(self):
         import types
@@ -160,7 +231,7 @@ class TestMyOcrApi(unittest.TestCase):
         try:
             engine = main._create_ocr_engine()
             self.assertIsInstance(engine, FakeRapidOCR)
-            self.assertEqual(captured_kwargs["det_limit_side_len"], 960)
+            self.assertEqual(captured_kwargs["det_limit_side_len"], 736)
             self.assertIs(captured_kwargs["use_cls"], False)
             self.assertEqual(captured_kwargs["rec_batch_num"], 1)
             self.assertEqual(captured_kwargs["cls_batch_num"], 1)

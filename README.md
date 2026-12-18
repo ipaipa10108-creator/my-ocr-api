@@ -9,7 +9,7 @@
 1. **防爆記憶體與非阻塞併發控管（Render 512 MB 安全運行）**：
    - 使用 `asyncio.Semaphore(1)` 序列化推論請求，避免多張圖片同時進來造成記憶體瞬間翻倍 OOM（502 / `Failed to fetch`）。
    - 使用 `asyncio.to_thread` 執行影像解碼與 ONNX Runtime CPU 推論，運算期間不阻塞 `GET /` 與 `GET /health` 健康檢查。
-   - 限制 ONNX Runtime 與 BLAS 執行緒數為 `1`，將偵測邊長上限最佳化為 `OCR_DET_LIMIT_SIDE_LEN=960`（減半 DBNet 計算量）、預設關閉並釋放逐行 180° 方向分類模型（`OCR_USE_CLS=false`，改由 EXIF 轉正保底），搭配 `OCR_REC_BATCH_NUM=1` 避免寬行文字因動態補零造成尖峰記憶體暴漲 OOM（502），推論結束後立即執行 GC 與 `malloc_trim(0)` 歸還堆積記憶體。
+   - 限制 ONNX Runtime 與 BLAS 執行緒數為 `1`，將偵測邊長上限調整為原生 `OCR_DET_LIMIT_SIDE_LEN=736`（維持高品質文字區偵測同時大幅降低 DBNet 中間特徵圖記憶體與延遲）、停用 ONNX Runtime `enable_mem_pattern` 並將圖最佳化降為 `ORT_ENABLE_BASIC`（防止變動輸入尺寸造成的緩衝區累積）、預設關閉並釋放逐行 180° 方向分類模型（`OCR_USE_CLS=false`），搭配 `OCR_REC_BATCH_NUM=1`、GC 與 `malloc_trim(0)` 確保 Render 512 MB 容器多頁連續執行穩定不爆記憶體。
    - 自動將超寬／超高圖片等比例縮放至 `OCR_MAX_SIDE_LEN`（預設 `1600px`）以內，並將回傳的 4 點座標框精準還原至原圖尺度，同時保證座標皆為原生 Python `float`。
 
 2. **影像前處理與辨識準度修正**：
@@ -28,7 +28,7 @@
 | 端點 | 方法 | 說明 |
 | :--- | :--- | :--- |
 | `/` | `GET` | 基本運行狀態與模型就緒檢查，並觸發背景預熱 |
-| `/health` | `GET` | 詳細健康檢查與目前資源上限參數（適用 Render Health Check） |
+| `/health` | `GET` | 詳細健康檢查、資源上限參數與即時 `memory_mb`（`rss_mb` / `peak_rss_mb`）記憶體觀測 |
 | `/api/ocr` | `POST` | Umi-OCR 相容 JSON 介面 |
 
 ### `POST /api/ocr` 請求與回應範例
@@ -63,7 +63,7 @@
 | `OCR_API_KEY` | *(空，不驗證)* | 若設定，呼叫 `/api/ocr` 須帶入 `X-API-Key` 或 `Authorization: Bearer <key>` |
 | `OCR_MAX_IMAGE_MB` | `12` | 單張圖片最大大小上限（MB），超過回傳 HTTP `413` |
 | `OCR_MAX_SIDE_LEN` | `1600` | 送入辨識前的影像最大邊長（超出自動等比縮圖並還原座標） |
-| `OCR_DET_LIMIT_SIDE_LEN` | `960` | 文字偵測（DBNet）內部邊長上限（降為 960 可顯著降低 0.1 vCPU 延遲，辨識仍保留原圖裁切） |
+| `OCR_DET_LIMIT_SIDE_LEN` | `736` | 文字偵測（DBNet）內部邊長上限（採用 736 顯著降低峰值 RAM 與 0.1 vCPU 延遲，辨識仍保留原圖裁切） |
 | `OCR_USE_CLS` | `false` | 是否啟用逐行 180° 方向分類（預設關閉並釋放模型以省記憶體；若需辨識倒置掃描檔可設 `true`） |
 | `OCR_REC_BATCH_NUM` | `1` | 文字識別推論批次大小（設為 1 可防止寬行文字補零膨脹觸發 512 MB OOM） |
 | `OCR_CLS_BATCH_NUM` | `1` | 方向分類推論批次大小（僅 `OCR_USE_CLS=true` 時生效） |
